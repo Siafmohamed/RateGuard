@@ -36,11 +36,12 @@ class InvoiceResource extends JsonResource
             'status' => $this->status,
             'error_message' => $this->error_message,
             'audited_at' => $this->audited_at?->toIso8601String(),
-            'findings_count' => $this->whenCounted('findings'),
-            'recoverable_total_cents' => $this->when(
-                $this->resource->recoverable_total_cents !== null,
-                fn () => (int) $this->resource->recoverable_total_cents,
-            ),
+            // Both are always present, as integers: a missing count would make
+            // the client render "—" for a genuine zero, which is
+            // indistinguishable from "not computed". Callers that have not
+            // eager-loaded the counts (e.g. the upload response) report 0.
+            'findings_count' => (int) ($this->resource->findings_count ?? 0),
+            'recoverable_total_cents' => (int) ($this->resource->recoverable_total_cents ?? 0),
             'created_at' => $this->created_at?->toIso8601String(),
             'updated_at' => $this->updated_at?->toIso8601String(),
         ];

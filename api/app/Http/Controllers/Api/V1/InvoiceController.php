@@ -31,6 +31,11 @@ class InvoiceController extends Controller
 
         $invoices = Invoice::query()
             ->with('carrier')
+            // Eager-load the two aggregate columns the resource always reports,
+            // so the list shows the same findings count and recoverable total
+            // as the detail page without an N+1.
+            ->withCount('findings')
+            ->withSum('findings as recoverable_total_cents', 'recoverable_cents')
             ->orderByDesc('invoice_date')
             ->orderByDesc('id')
             ->paginate(15);
@@ -159,7 +164,13 @@ class InvoiceController extends Controller
 
         InvoicePipeline::dispatchAudit($invoice);
 
-        return (new InvoiceResource($invoice->load('carrier')))
+        // The response carries the same aggregates as show(), so a client that
+        // renders the 202 body does not briefly read a false "0 findings".
+        $invoice->load('carrier');
+        $invoice->loadCount('findings');
+        $invoice->loadSum('findings as recoverable_total_cents', 'recoverable_cents');
+
+        return (new InvoiceResource($invoice))
             ->response()
             ->setStatusCode(202);
     }

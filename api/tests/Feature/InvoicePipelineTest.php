@@ -197,6 +197,37 @@ class InvoicePipelineTest extends TestCase
         $response->assertJsonStructure(['data' => ['error_message', 'audited_at']]);
     }
 
+    public function test_the_invoice_list_always_reports_findings_count_and_recoverable_total(): void
+    {
+        Storage::fake('local');
+        $this->carrier('UPS');
+        [$user] = $this->organizationWithUser(Role::Admin);
+
+        // One invoice with a finding (a duplicated fuel charge)...
+        $this->upload($user, $this->duplicateCsv(), 'ACME-LIST-0001')->assertStatus(202);
+
+        // ...and one that is genuinely clean, so it audits to zero findings.
+        $clean = implode("\n", [
+            'tracking_number,charge_type,description,billed_weight_kg,amount',
+            '1ZLIST0001,shipping,Standard delivery,1.5,85.00',
+        ]);
+        $this->upload($user, $clean, 'ACME-LIST-0002')->assertStatus(202);
+
+        $response = $this->actingAs($user, 'sanctum')->getJson('/api/v1/invoices');
+
+        $response->assertOk();
+
+        $byNumber = collect($response->json('data'))->keyBy('invoice_number');
+
+        $this->assertSame(1, $byNumber['ACME-LIST-0001']['findings_count']);
+        $this->assertSame(186, $byNumber['ACME-LIST-0001']['recoverable_total_cents']);
+
+        // The clean invoice reports zero rather than omitting the keys, which is
+        // what made the list render "—" for a real zero.
+        $this->assertSame(0, $byNumber['ACME-LIST-0002']['findings_count']);
+        $this->assertSame(0, $byNumber['ACME-LIST-0002']['recoverable_total_cents']);
+    }
+
     public function test_an_audited_invoice_without_a_contract_explains_that_no_rules_ran(): void
     {
         Storage::fake('local');
