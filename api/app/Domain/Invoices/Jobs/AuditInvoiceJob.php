@@ -73,13 +73,18 @@ class AuditInvoiceJob extends InvoiceJob
             contract: ContractData::fromModel($contract, $carrierCode),
         );
 
-        $findings = app(AuditEngine::class)->run($context);
+        $result = app(AuditEngine::class)->runWithCoverage($context);
 
-        app(FindingWriter::class)->write($invoice, $findings);
+        app(FindingWriter::class)->write($invoice, $result->findings);
 
         $invoice->update([
             'status' => InvoiceStatus::Audited->value,
             'audited_at' => now(),
+            // How much of the invoice was actually compared. Persisting this is
+            // what stops "0 findings" from being read as "no overcharges" when
+            // the rules in fact had nothing to judge.
+            'lines_evaluated' => $result->linesEvaluated,
+            'rules_evaluated' => $result->rulesEvaluated,
             // Without a governing contract there is no rate card to compare
             // against, so the rules stay silent. Say so explicitly instead of
             // letting the UI report an unexplained "0 findings".

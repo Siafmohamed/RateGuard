@@ -4,6 +4,7 @@ namespace Tests\Unit\Audit;
 
 use App\Domain\Audit\Data\AuditContext;
 use App\Domain\Audit\Data\ContractData;
+use App\Domain\Audit\Data\FindingData;
 use App\Domain\Audit\Data\InvoiceLineData;
 use App\Domain\Audit\Data\RateData;
 use App\Domain\Audit\Data\ShipmentData;
@@ -94,5 +95,65 @@ class AuditEngineTest extends TestCase
                 'unauthorized_surcharge',
             ], $names, "carrier {$carrier}");
         }
+    }
+
+    public function test_coverage_is_zero_when_no_rule_had_anything_to_compare(): void
+    {
+        $registry = new RuleRegistry;
+        $registry->registerGlobal(new DuplicateChargeRule, new UnauthorizedSurchargeRule);
+
+        // No contract and no repeated (tracking, charge type) pair: neither rule
+        // has a basis for a verdict, so the invoice was not really audited.
+        $lines = [new InvoiceLineData(1, '1ZTEST0001', 'fuel', null, null, 500, null)];
+
+        $result = (new AuditEngine($registry))->runWithCoverage($this->context($lines, [], null));
+
+        $this->assertSame([], $result->findings);
+        $this->assertSame(0, $result->linesEvaluated);
+        $this->assertSame(0, $result->rulesEvaluated);
+    }
+
+    public function test_coverage_counts_lines_that_were_compared_and_left_clean(): void
+    {
+        $registry = new RuleRegistry;
+        $registry->registerGlobal(new UnauthorizedSurchargeRule);
+
+        // The contract allows both accessorials, so nothing is flagged - but the
+        // two surcharge lines were genuinely compared. The 'base' line was not:
+        // this rule does not price base transportation.
+        $contract = new ContractData(1, 'UPS', 5000, [], ['fuel', 'residential']);
+
+        $lines = [
+            new InvoiceLineData(1, '1ZTEST0001', 'fuel', null, null, 500, null),
+            new InvoiceLineData(2, '1ZTEST0002', 'residential', null, null, 495, null),
+            new InvoiceLineData(3, '1ZTEST0003', 'base', null, null, 1000, null),
+        ];
+
+        $result = (new AuditEngine($registry))->runWithCoverage($this->context($lines, [], $contract));
+
+        $this->assertSame([], $result->findings);
+        $this->assertSame(2, $result->linesEvaluated);
+        $this->assertSame(1, $result->rulesEvaluated);
+    }
+
+    public function test_coverage_counts_a_line_once_even_when_several_rules_judged_it(): void
+    {
+        $registry = new RuleRegistry;
+        $registry->registerGlobal(new DuplicateChargeRule, new UnauthorizedSurchargeRule);
+
+        // 'demand' is allowed by the contract, so no surcharge finding is raised;
+        // both lines are still compared, and the repeat is a duplicate.
+        $contract = new ContractData(1, 'UPS', 5000, [], ['demand']);
+
+        $lines = [
+            new InvoiceLineData(1, '1ZTEST0001', 'demand', null, null, 1000, null),
+            new InvoiceLineData(2, '1ZTEST0001', 'demand', null, null, 1000, null),
+        ];
+
+        $result = (new AuditEngine($registry))->runWithCoverage($this->context($lines, [], $contract));
+
+        $this->assertSame([2], array_map(fn (FindingData $finding) => $finding->invoiceLineId, $result->findings));
+        $this->assertSame(2, $result->linesEvaluated);
+        $this->assertSame(2, $result->rulesEvaluated);
     }
 }

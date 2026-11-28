@@ -42,6 +42,15 @@ class InvoiceResource extends JsonResource
             // eager-loaded the counts (e.g. the upload response) report 0.
             'findings_count' => (int) ($this->resource->findings_count ?? 0),
             'recoverable_total_cents' => (int) ($this->resource->recoverable_total_cents ?? 0),
+            // Audit coverage: how much of the invoice was actually compared.
+            // NULL means "not measured" (a row audited before these columns
+            // existed) and must not be read as "0 lines compared".
+            'lines_evaluated' => $this->resource->lines_evaluated === null
+                ? null
+                : (int) $this->resource->lines_evaluated,
+            'rules_evaluated' => $this->resource->rules_evaluated === null
+                ? null
+                : (int) $this->resource->rules_evaluated,
             'created_at' => $this->created_at?->toIso8601String(),
             'updated_at' => $this->updated_at?->toIso8601String(),
         ];

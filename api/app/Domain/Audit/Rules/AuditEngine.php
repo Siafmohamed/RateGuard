@@ -3,6 +3,7 @@
 namespace App\Domain\Audit\Rules;
 
 use App\Domain\Audit\Data\AuditContext;
+use App\Domain\Audit\Data\AuditResult;
 use App\Domain\Audit\Data\FindingData;
 
 /**
@@ -22,9 +23,31 @@ class AuditEngine
      */
     public function run(AuditContext $context): array
     {
+        return $this->runWithCoverage($context)->findings;
+    }
+
+    /**
+     * Run the rules and also report how much of the invoice was compared, so a
+     * caller can persist the coverage and the UI can tell "checked, clean" from
+     * "nothing was compared".
+     */
+    public function runWithCoverage(AuditContext $context): AuditResult
+    {
         $findings = [];
+        $consideredLines = [];
+        $rulesEvaluated = 0;
 
         foreach ($this->registry->rulesFor($context->carrierCode) as $rule) {
+            $considered = $rule->considered($context);
+
+            if ($considered !== []) {
+                $rulesEvaluated++;
+
+                foreach ($considered as $lineId) {
+                    $consideredLines[$lineId] = true;
+                }
+            }
+
             foreach ($rule->evaluate($context) as $finding) {
                 if ($finding->recoverableCents <= 0) {
                     continue;
@@ -38,6 +61,10 @@ class AuditEngine
             return [$a->invoiceLineId ?? 0, $a->rule] <=> [$b->invoiceLineId ?? 0, $b->rule];
         });
 
-        return $findings;
+        return new AuditResult(
+            findings: $findings,
+            linesEvaluated: count($consideredLines),
+            rulesEvaluated: $rulesEvaluated,
+        );
     }
 }

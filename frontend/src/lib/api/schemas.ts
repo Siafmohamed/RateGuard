@@ -94,6 +94,13 @@ export const invoiceSchema = z.object({
   audited_at: z.string().nullable(),
   findings_count: z.number().optional(),
   recoverable_total_cents: z.number().nullish(),
+  /**
+   * Audit coverage: how many lines at least one rule could judge, and how many
+   * rules judged at least one line. Null/absent means the row predates coverage
+   * tracking, which is not the same as "0 lines compared".
+   */
+  lines_evaluated: z.number().nullish(),
+  rules_evaluated: z.number().nullish(),
   created_at: z.string().nullable(),
   updated_at: z.string().nullable(),
 })

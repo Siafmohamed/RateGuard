@@ -56,4 +56,30 @@ class DuplicateChargeRule implements AuditRule
 
         return $findings;
     }
+
+    /**
+     * The lines judged here are the repeat occurrences: a first occurrence on
+     * its own is not something this rule can call a duplicate.
+     *
+     * @return list<int>
+     */
+    public function considered(AuditContext $context): array
+    {
+        $seen = [];
+        $ids = [];
+
+        foreach ($context->lines as $line) {
+            $key = $line->trackingNumber.'|'.$line->chargeType;
+
+            if (! isset($seen[$key])) {
+                $seen[$key] = true;
+
+                continue;
+            }
+
+            $ids[] = $line->id;
+        }
+
+        return $ids;
+    }
 }

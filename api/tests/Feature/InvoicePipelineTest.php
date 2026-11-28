@@ -194,7 +194,7 @@ class InvoicePipelineTest extends TestCase
         $response->assertJsonPath('data.status', InvoiceStatus::Audited->value);
         $response->assertJsonPath('data.findings_count', 1);
         $response->assertJsonPath('data.recoverable_total_cents', 186);
-        $response->assertJsonStructure(['data' => ['error_message', 'audited_at']]);
+        $response->assertJsonStructure(['data' => ['error_message', 'audited_at', 'lines_evaluated', 'rules_evaluated']]);
     }
 
     public function test_the_invoice_list_always_reports_findings_count_and_recoverable_total(): void
@@ -226,6 +226,64 @@ class InvoicePipelineTest extends TestCase
         // what made the list render "—" for a real zero.
         $this->assertSame(0, $byNumber['ACME-LIST-0002']['findings_count']);
         $this->assertSame(0, $byNumber['ACME-LIST-0002']['recoverable_total_cents']);
+    }
+
+    public function test_the_audit_records_how_many_lines_it_actually_compared(): void
+    {
+        Storage::fake('local');
+        $this->carrier('UPS');
+        [$user, $organization] = $this->organizationWithUser(Role::Admin);
+
+        // A contract exists for the carrier, but it only prices weight bands and
+        // allows fuel - it cannot judge a lone 'shipping' line.
+        app(CurrentOrganization::class)->set($organization);
+
+        $contract = Contract::create([
+            'carrier_id' => Carrier::firstOrFail()->id,
+            'name' => 'Acme / UPS 2026',
+            'effective_from' => '2026-01-01',
+            'effective_to' => null,
+            'dim_divisor' => 5000,
+        ]);
+
+        ContractRate::create([
+            'contract_id' => $contract->id,
+            'service_level' => 'GROUND',
+            'charge_type' => 'fuel',
+            'zone' => null,
+            'min_weight_kg' => 0,
+            'max_weight_kg' => 0,
+            'rate_cents' => 1200,
+        ]);
+
+        app(CurrentOrganization::class)->forget();
+
+        $unchecked = implode("\n", [
+            'tracking_number,charge_type,description,billed_weight_kg,amount',
+            '1ZUNCHECKED1,shipping,Standard delivery,1.5,85.00',
+        ]);
+        $this->upload($user, $unchecked, 'ACME-COVERAGE-0001')->assertStatus(202);
+
+        // A contract was resolved, so there is no error message: coverage is the
+        // only thing that tells this apart from a genuinely clean invoice.
+        $notCompared = $this->invoiceByNumber('ACME-COVERAGE-0001');
+        $this->assertSame(InvoiceStatus::Audited->value, $notCompared->status);
+        $this->assertNull($notCompared->error_message);
+        $this->assertSame(0, $notCompared->lines_evaluated);
+        $this->assertSame(0, $notCompared->rules_evaluated);
+
+        // A fuel line the contract allows is genuinely compared: still zero
+        // findings, but the coverage now says so.
+        $allowedSurcharge = implode("\n", [
+            'tracking_number,charge_type,description,billed_weight_kg,amount',
+            '1ZFUEL0001,fuel,Fuel surcharge,,12.00',
+        ]);
+        $this->upload($user, $allowedSurcharge, 'ACME-COVERAGE-0002')->assertStatus(202);
+
+        $compared = $this->invoiceByNumber('ACME-COVERAGE-0002');
+        $this->assertSame(0, $compared->findings()->count());
+        $this->assertSame(1, $compared->lines_evaluated);
+        $this->assertSame(1, $compared->rules_evaluated);
     }
 
     public function test_an_audited_invoice_without_a_contract_explains_that_no_rules_ran(): void

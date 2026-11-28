@@ -5,6 +5,7 @@ namespace App\Domain\Audit\Rules;
 use App\Domain\Audit\Data\AuditContext;
 use App\Domain\Audit\Data\ContractData;
 use App\Domain\Audit\Data\FindingData;
+use App\Domain\Audit\Data\InvoiceLineData;
 use App\Domain\Audit\Data\RateData;
 
 /**
@@ -48,31 +49,10 @@ class RateOverchargeRule implements AuditRule
      */
     public function evaluate(AuditContext $context): array
     {
-        $contract = $context->contract;
-
-        if ($contract === null) {
-            return [];
-        }
-
         $findings = [];
 
         foreach ($context->lines as $line) {
-            if ($line->chargeType !== self::BASE_CHARGE_TYPE) {
-                continue;
-            }
-
-            // Without a billed weight there is no band to price the charge in.
-            if ($line->billedWeightKg === null) {
-                continue;
-            }
-
-            // A linked shipment means DimensionalWeightRule already judges this
-            // line against the dimensionally-justified weight: defer to it.
-            if ($line->shipmentId !== null) {
-                continue;
-            }
-
-            $rate = $this->rateFor($contract, $line->billedWeightKg);
+            $rate = $this->candidateRate($context, $line);
 
             if ($rate === null) {
                 continue;
@@ -102,6 +82,52 @@ class RateOverchargeRule implements AuditRule
         }
 
         return $findings;
+    }
+
+    /**
+     * @return list<int>
+     */
+    public function considered(AuditContext $context): array
+    {
+        $ids = [];
+
+        foreach ($context->lines as $line) {
+            if ($this->candidateRate($context, $line) !== null) {
+                $ids[] = $line->id;
+            }
+        }
+
+        return $ids;
+    }
+
+    /**
+     * The contract rate this line can be judged against, or null when the rule
+     * has no basis for a verdict on it.
+     */
+    private function candidateRate(AuditContext $context, InvoiceLineData $line): ?RateData
+    {
+        $contract = $context->contract;
+
+        if ($contract === null) {
+            return null;
+        }
+
+        if ($line->chargeType !== self::BASE_CHARGE_TYPE) {
+            return null;
+        }
+
+        // Without a billed weight there is no band to price the charge in.
+        if ($line->billedWeightKg === null) {
+            return null;
+        }
+
+        // A linked shipment means DimensionalWeightRule already judges this
+        // line against the dimensionally-justified weight: defer to it.
+        if ($line->shipmentId !== null) {
+            return null;
+        }
+
+        return $this->rateFor($contract, $line->billedWeightKg);
     }
 
     /**

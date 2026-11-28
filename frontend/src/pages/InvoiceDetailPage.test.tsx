@@ -94,4 +94,48 @@ describe('InvoiceDetailPage', () => {
     expect(screen.getByText('1Z999AA10123456784')).toBeInTheDocument()
     expect(screen.getByTestId('recoverable-41')).toHaveTextContent('$1.86')
   })
+
+  it('warns that nothing was compared when the coverage is zero', async () => {
+    server.use(
+      http.get('/api/v1/organizations', () => HttpResponse.json({ organizations: [] })),
+      // A contract resolved, so there is no error message; coverage is the only
+      // signal that the zero does not mean "clean".
+      http.get('/api/v1/invoices/32', () =>
+        HttpResponse.json({
+          data: { ...INVOICE, error_message: null, lines_evaluated: 0, rules_evaluated: 0 },
+        }),
+      ),
+      http.get('/api/v1/invoices/32/findings', () => HttpResponse.json({ data: [], meta: META })),
+    )
+
+    renderDetail()
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: '11' })).toBeInTheDocument())
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Nothing was compared')
+    expect(screen.getByText(/Compared 0 lines across 0 rules\./)).toBeInTheDocument()
+    expect(
+      screen.getByText(/No rule had the data it needed to judge this invoice/),
+    ).toBeInTheDocument()
+  })
+
+  it('reports the coverage of a genuinely clean audit without warning', async () => {
+    server.use(
+      http.get('/api/v1/organizations', () => HttpResponse.json({ organizations: [] })),
+      http.get('/api/v1/invoices/32', () =>
+        HttpResponse.json({
+          data: { ...INVOICE, error_message: null, lines_evaluated: 6, rules_evaluated: 2 },
+        }),
+      ),
+      http.get('/api/v1/invoices/32/findings', () => HttpResponse.json({ data: [], meta: META })),
+    )
+
+    renderDetail()
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: '11' })).toBeInTheDocument())
+
+    expect(screen.getByText(/Compared 6 lines across 2 rules\./)).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByText('No overcharges were detected on this invoice.')).toBeInTheDocument()
+  })
 })

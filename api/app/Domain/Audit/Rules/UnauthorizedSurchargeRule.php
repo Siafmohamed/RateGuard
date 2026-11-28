@@ -71,4 +71,27 @@ class UnauthorizedSurchargeRule implements AuditRule
 
         return $findings;
     }
+
+    /**
+     * Every surcharge line is judged once a contract exists: the contract's rate
+     * card is what decides whether the charge was allowed.
+     *
+     * @return list<int>
+     */
+    public function considered(AuditContext $context): array
+    {
+        if ($context->contract === null) {
+            return [];
+        }
+
+        $ids = [];
+
+        foreach ($context->lines as $line) {
+            if (in_array($line->chargeType, self::SURCHARGES, true)) {
+                $ids[] = $line->id;
+            }
+        }
+
+        return $ids;
+    }
 }

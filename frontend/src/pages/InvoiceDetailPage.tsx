@@ -157,6 +157,18 @@ export function InvoiceDetailPage() {
             </p>
           ) : null}
 
+          {/* A resolved contract can still leave every rule with nothing to
+              compare. Zero findings then means "not checked", which must not be
+              presented as a clean invoice. */}
+          {invoice.status === 'audited' &&
+          invoice.lines_evaluated === 0 &&
+          !invoice.error_message ? (
+            <p role="alert" className="rounded-md bg-amber-50 px-4 py-3 text-sm text-amber-800">
+              Nothing was compared: no audit rule had the data it needed to judge any line on this
+              invoice. Treat this result as unchecked rather than clean.
+            </p>
+          ) : null}
+
           <div className="grid gap-4 sm:grid-cols-3">
             <div className="rounded-lg border border-slate-200 bg-white p-4">
               <p className="text-xs uppercase tracking-wide text-slate-500">Invoice total</p>
@@ -188,6 +200,16 @@ export function InvoiceDetailPage() {
           <section className="space-y-3">
             <h2 className="text-base font-semibold text-slate-900">Findings</h2>
 
+            {/* Reported so a zero is never mistaken for "nothing to check". */}
+            {typeof invoice.lines_evaluated === 'number' ? (
+              <p className="text-xs text-slate-500">
+                Compared {invoice.lines_evaluated}{' '}
+                {invoice.lines_evaluated === 1 ? 'line' : 'lines'} across{' '}
+                {invoice.rules_evaluated ?? 0}{' '}
+                {(invoice.rules_evaluated ?? 0) === 1 ? 'rule' : 'rules'}.
+              </p>
+            ) : null}
+
             {findingsQuery.isPending ? <SkeletonRows rows={4} /> : null}
 
             {findingsQuery.isError ? (
@@ -202,7 +224,11 @@ export function InvoiceDetailPage() {
             {findingsQuery.data && findingsQuery.data.data.length === 0 ? (
               <EmptyState
                 title="No findings"
-                description="No overcharges were detected on this invoice."
+                description={
+                  invoice.lines_evaluated === 0
+                    ? 'No rule had the data it needed to judge this invoice, so nothing was actually compared.'
+                    : 'No overcharges were detected on this invoice.'
+                }
               />
             ) : null}
 

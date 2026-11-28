@@ -120,6 +120,36 @@ class DimensionalWeightRule implements AuditRule
     }
 
     /**
+     * A line is only judged when there is a shipment to derive the justified
+     * weight from: without dimensions there is nothing to compare the billed
+     * weight against, which is the usual case for a plain CSV upload.
+     *
+     * @return list<int>
+     */
+    public function considered(AuditContext $context): array
+    {
+        if ($context->contract === null) {
+            return [];
+        }
+
+        $ids = [];
+
+        foreach ($context->lines as $line) {
+            if ($line->billedWeightKg === null || $line->shipmentId === null) {
+                continue;
+            }
+
+            if (! isset($context->shipmentsByTracking[$line->trackingNumber])) {
+                continue;
+            }
+
+            $ids[] = $line->id;
+        }
+
+        return $ids;
+    }
+
+    /**
      * Whether the line is a dimensional-weight adjustment rather than a
      * normally priced charge.
      */

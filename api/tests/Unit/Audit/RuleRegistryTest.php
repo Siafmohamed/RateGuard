@@ -40,6 +40,11 @@ class RuleRegistryTest extends TestCase
             {
                 return [];
             }
+
+            public function considered(AuditContext $context): array
+            {
+                return [];
+            }
         };
     }
 

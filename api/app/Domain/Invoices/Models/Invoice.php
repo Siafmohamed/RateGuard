@@ -28,6 +28,8 @@ class Invoice extends Model
         'status',
         'error_message',
         'audited_at',
+        'lines_evaluated',
+        'rules_evaluated',
         'source_file',
     ];
 
@@ -37,6 +39,8 @@ class Invoice extends Model
             'invoice_date' => 'date',
             'total_cents' => 'integer',
             'audited_at' => 'datetime',
+            'lines_evaluated' => 'integer',
+            'rules_evaluated' => 'integer',
         ];
     }
 
