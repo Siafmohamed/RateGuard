@@ -5,6 +5,7 @@ namespace App\Providers;
 use App\Domain\Audit\Models\AuditFinding;
 use App\Domain\Audit\Rules\DimensionalWeightRule;
 use App\Domain\Audit\Rules\DuplicateChargeRule;
+use App\Domain\Audit\Rules\RateOverchargeRule;
 use App\Domain\Audit\Rules\RuleRegistry;
 use App\Domain\Audit\Rules\UnauthorizedSurchargeRule;
 use App\Domain\Billing\Models\Subscription;
@@ -42,6 +43,7 @@ class AppServiceProvider extends ServiceProvider
 
             foreach (['UPS', 'FEDEX', 'DHL'] as $carrier) {
                 $registry->forCarrier($carrier, new DimensionalWeightRule);
+                $registry->forCarrier($carrier, new RateOverchargeRule);
                 $registry->forCarrier($carrier, new DuplicateChargeRule);
                 $registry->forCarrier($carrier, new UnauthorizedSurchargeRule);
             }

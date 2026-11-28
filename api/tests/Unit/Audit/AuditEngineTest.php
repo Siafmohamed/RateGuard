@@ -75,7 +75,7 @@ class AuditEngineTest extends TestCase
         ], $pairs);
     }
 
-    public function test_the_registry_holds_the_three_rules_for_each_supported_carrier(): void
+    public function test_the_registry_holds_the_four_rules_for_each_supported_carrier(): void
     {
         $registry = app(RuleRegistry::class);
 
@@ -90,6 +90,7 @@ class AuditEngineTest extends TestCase
             $this->assertSame([
                 'dimensional_weight',
                 'duplicate_charge',
+                'rate_overcharge',
                 'unauthorized_surcharge',
             ], $names, "carrier {$carrier}");
         }

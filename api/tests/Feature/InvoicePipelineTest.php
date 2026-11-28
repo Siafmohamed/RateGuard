@@ -552,6 +552,56 @@ class InvoicePipelineTest extends TestCase
         $this->assertSame(1400, (int) $findings->firstWhere('status', 'open')->recoverable_cents);
     }
 
+    public function test_a_csv_base_line_above_the_contract_rate_is_flagged(): void
+    {
+        Storage::fake('local');
+        $this->carrier('UPS');
+        [$user, $organization] = $this->organizationWithUser(Role::Admin);
+
+        // A contract for this organization + carrier with a single base band.
+        app(CurrentOrganization::class)->set($organization);
+
+        $contract = Contract::create([
+            'carrier_id' => Carrier::firstOrFail()->id,
+            'name' => 'Acme / UPS 2026',
+            'effective_from' => '2026-01-01',
+            'effective_to' => null,
+            'dim_divisor' => 5000,
+        ]);
+
+        ContractRate::create([
+            'contract_id' => $contract->id,
+            'service_level' => 'GROUND',
+            'charge_type' => null,
+            'zone' => 'US',
+            'min_weight_kg' => 1.01,
+            'max_weight_kg' => 5.00,
+            'rate_cents' => 1450,
+        ]);
+
+        app(CurrentOrganization::class)->forget();
+
+        // A base line billed at 3.00 kg for $25.00: the band says $14.50.
+        $csv = implode("\n", [
+            'tracking_number,charge_type,description,billed_weight_kg,amount',
+            '1ZRATE0001,base,Ground transportation,3.00,25.00',
+        ]);
+
+        $this->upload($user, $csv, 'ACME-RATE-0001')->assertStatus(202);
+
+        $invoice = $this->invoiceByNumber('ACME-RATE-0001');
+
+        $finding = AuditFinding::withoutTenancy()
+            ->where('invoice_id', $invoice->id)
+            ->where('rule', 'rate_overcharge')
+            ->first();
+
+        $this->assertNotNull($finding);
+        $this->assertSame(1450, $finding->expected_cents);
+        $this->assertSame(2500, $finding->billed_cents);
+        $this->assertSame(1050, $finding->recoverable_cents);
+    }
+
     public function test_the_seeded_acme_invoice_produces_the_planted_errors_and_the_expected_total(): void
     {
         $this->seed(DemoDataSeeder::class);
