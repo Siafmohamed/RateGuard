@@ -168,6 +168,27 @@ class InvoicePipelineTest extends TestCase
         $this->assertSame(1, AuditFinding::withoutTenancy()->where('invoice_id', $invoice->id)->count());
     }
 
+    public function test_shipping_charge_labels_are_normalised_to_the_base_charge_type(): void
+    {
+        Storage::fake('local');
+        $this->carrier('UPS');
+        [$user] = $this->organizationWithUser(Role::Admin);
+
+        // "shipping" is what a real carrier export puts on the weight-bearing
+        // transportation line. Unmapped, it fell through to "other", which no
+        // rule prices, so the whole invoice audited as "nothing compared".
+        $csv = implode("\n", [
+            'tracking_number,charge_type,description,billed_weight_kg,amount',
+            'TRK10001,shipping,Standard delivery,1.5,85.0',
+        ]);
+
+        $this->upload($user, $csv, 'ACME-UPS-SHIPPING-0001')->assertStatus(202);
+
+        $invoice = $this->invoiceByNumber('ACME-UPS-SHIPPING-0001');
+
+        $this->assertSame(['base'], $invoice->lines()->pluck('charge_type')->all());
+    }
+
     public function test_a_member_cannot_upload_an_invoice(): void
     {
         Storage::fake('local');

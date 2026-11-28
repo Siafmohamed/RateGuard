@@ -37,6 +37,7 @@ class NormalizeInvoiceJob extends InvoiceJob
         'base charge' => 'base',
         'transportation' => 'base',
         'ground transportation' => 'base',
+        'shipping' => 'base',
         'fuel' => 'fuel',
         'fuel surcharge' => 'fuel',
         'fs' => 'fuel',
