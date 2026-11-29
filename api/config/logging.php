@@ -18,7 +18,14 @@ return [
     |
     */
 
-    'default' => env('LOG_CHANNEL', 'stack'),
+    /*
+     * Defaults to stderr rather than the file-based stack: the container
+     * filesystem is ephemeral (Railway/Render), so an unhandled exception
+     * written to storage/logs/laravel.log is destroyed on the next deploy and
+     * never reaches the platform log stream. Local .env sets LOG_CHANNEL=stack
+     * explicitly, so development is unaffected.
+     */
+    'default' => env('LOG_CHANNEL', 'stderr'),
 
     /*
     |--------------------------------------------------------------------------
