@@ -2,19 +2,17 @@
 
 namespace Tests\Feature\Seo;
 
-use App\Domain\Content\Models\Post;
-use App\Domain\Content\Support\ContentSanitizer;
-use App\Domain\Content\Support\WpFields;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 /**
- * The SEO shell Laravel serves for /blog and /docs. Post pages are built from
- * the imported `posts` table (posts no longer hit WordPress), while docs are
- * still WordPress *pages* served through the cached content gateway
- * (Http::fake). The shell is exercised both with a built SPA present and missing.
+ * The SEO shell Laravel serves for /blog and /docs. Both posts and docs are
+ * WordPress content served through the cached content gateway (Http::fake):
+ * posts come from the REST posts endpoint, docs from the pages endpoint. The
+ * shell is exercised both with a built SPA present and missing.
  */
 class SeoShellTest extends TestCase
 {
@@ -84,29 +82,26 @@ class SeoShellTest extends TestCase
     }
 
     /**
-     * Seed the local table exactly as the importer would, from a
-     * WordPress-shaped payload.
+     * Fake the WordPress posts endpoint, honouring the ?slug= filter the way
+     * WordPress does: a lookup for a different slug yields an empty list, while
+     * a listing request (no slug) returns the post.
      *
      * @param  array<string, mixed>  $overrides
      */
-    private function createPost(array $overrides = []): Post
+    private function fakePost(array $overrides = []): void
     {
-        $wp = $this->wpPost($overrides);
+        $post = $this->wpPost($overrides);
 
-        return Post::create([
-            'wp_id' => (int) $wp['id'],
-            'slug' => (string) $wp['slug'],
-            'title' => WpFields::text(data_get($wp, 'title.rendered')),
-            'excerpt' => WpFields::text(data_get($wp, 'excerpt.rendered')),
-            'content_html' => ContentSanitizer::sanitize(data_get($wp, 'content.rendered')),
-            'author' => WpFields::author($wp),
-            'featured_image_url' => WpFields::featuredImageUrl($wp),
-            'categories' => WpFields::categories($wp),
-            'seo' => WpFields::seo($wp),
-            'status' => 'publish',
-            'published_at' => WpFields::iso($wp['date_gmt'] ?? null),
-            'modified_at' => WpFields::iso($wp['modified_gmt'] ?? null),
-        ]);
+        Http::fake(function (Request $request) use ($post) {
+            $url = urldecode($request->url());
+            $slug = (string) $post['slug'];
+
+            if (str_contains($url, 'slug=') && ! str_contains($url, 'slug='.$slug)) {
+                return Http::response([], 200, ['X-WP-Total' => '0', 'X-WP-TotalPages' => '0']);
+            }
+
+            return Http::response([$post], 200, ['X-WP-Total' => '1', 'X-WP-TotalPages' => '1']);
+        });
     }
 
     /**
@@ -167,7 +162,7 @@ class SeoShellTest extends TestCase
 
     public function test_a_post_page_serves_the_required_head_tags_and_valid_json_ld(): void
     {
-        $this->createPost();
+        $this->fakePost();
 
         $response = $this->get('/blog/hello-rateguard');
 
@@ -215,7 +210,7 @@ class SeoShellTest extends TestCase
         // HTML entities WordPress emits are decoded.
         $payload = '&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;';
 
-        $this->createPost([
+        $this->fakePost([
             'title' => ['rendered' => $payload],
             'excerpt' => ['rendered' => '<p>'.$payload.'</p>'],
             'yoast_head_json' => [],
@@ -232,7 +227,7 @@ class SeoShellTest extends TestCase
 
     public function test_the_canonical_link_ignores_a_spoofed_host_header(): void
     {
-        $this->createPost();
+        $this->fakePost();
 
         $body = (string) $this->call('GET', 'https://evil.example/blog/hello-rateguard')
             ->assertOk()
@@ -247,7 +242,9 @@ class SeoShellTest extends TestCase
 
     public function test_an_unknown_slug_returns_a_404_with_noindex_and_the_shell(): void
     {
-        $this->createPost();
+        // A slug that does not exist in WordPress: the lookup filter matches
+        // nothing, so the gateway answers "not found".
+        Http::fake(['cms.test/*' => Http::response([], 200, ['X-WP-Total' => '0', 'X-WP-TotalPages' => '0'])]);
 
         $response = $this->get('/blog/does-not-exist');
 
@@ -263,8 +260,9 @@ class SeoShellTest extends TestCase
     public function test_a_non_latin_slug_serves_the_seo_shell(): void
     {
         // WordPress stores the slug percent-encoded; the route must still match
-        // once the router has decoded it.
-        $this->createPost(['slug' => '%d9%85%d8%b1%d8%ad%d8%a8%d8%a7']);
+        // once the router has decoded it, and the client re-encodes it for the
+        // WordPress lookup.
+        $this->fakePost(['slug' => '%d9%85%d8%b1%d8%ad%d8%a8%d8%a7']);
 
         $this->get('/blog/'.rawurlencode('مرحبا'))
             ->assertOk()
@@ -330,7 +328,7 @@ class SeoShellTest extends TestCase
 
     public function test_an_etag_yields_a_304_on_repeat_requests(): void
     {
-        $this->createPost();
+        $this->fakePost();
 
         $first = $this->get('/blog/hello-rateguard')->assertOk();
         $etag = $first->headers->get('ETag');
@@ -344,7 +342,7 @@ class SeoShellTest extends TestCase
 
     public function test_the_dev_fallback_shell_is_used_when_there_is_no_build(): void
     {
-        $this->createPost();
+        $this->fakePost();
 
         $body = (string) $this->get('/blog/hello-rateguard')->assertOk()->getContent();
 
@@ -357,7 +355,7 @@ class SeoShellTest extends TestCase
     {
         $this->writeIndexFile();
 
-        $this->createPost();
+        $this->fakePost();
 
         $body = (string) $this->get('/blog/hello-rateguard')->assertOk()->getContent();
 
@@ -379,7 +377,7 @@ class SeoShellTest extends TestCase
 
     public function test_the_blog_index_lists_posts_without_article_json_ld(): void
     {
-        $this->createPost();
+        $this->fakePost();
 
         $body = (string) $this->get('/blog')->assertOk()->getContent();
 

@@ -18,9 +18,10 @@ use Illuminate\Support\Facades\Cache;
  * Adds caching, a stale fallback and a circuit breaker on top of the CMS
  * client, so a slow or down WordPress never turns into a slow or failing API.
  *
- * Posts are the exception: they are imported into the local `posts` table
- * (SyncPostsCommand) and served from there by PostRepository, so only pages
- * and categories still reach WordPress.
+ * Every read - posts included - goes out to the WordPress REST API through the
+ * client; there is no local import and no database dependency for content. The
+ * gateway is therefore the single point the browser talks to, and WordPress is
+ * never reached from the request path except through this cache.
  *
  *  - Reads go through Cache::flexible (stale-while-revalidate): a value is
  *    served fresh for `fresh_ttl` and revalidated in the background after that.
@@ -47,25 +48,32 @@ class ContentRepository
 
     public function __construct(
         private readonly ContentClientInterface $client,
-        private readonly PostRepository $postRepository,
     ) {}
 
     public function posts(int $page, int $perPage, ?string $category = null): PaginatedContent
     {
-        // Posts are imported into Laravel (see SyncPostsCommand), so they are
-        // read from the local table: there is no upstream call to cache and
-        // nothing that can go stale. Pages and categories still come from
-        // WordPress through the client below.
-        $this->stale = false;
+        $suffix = "posts:p{$page}:pp{$perPage}";
 
-        return $this->postRepository->paginate($page, $perPage, $category);
+        if ($category !== null && $category !== '') {
+            $suffix .= ":c{$category}";
+        }
+
+        return $this->remember(
+            $suffix,
+            fn () => $this->client->posts($page, $perPage, $category),
+            fn (PaginatedContent $value) => $value->toArray(),
+            fn (array $value) => PaginatedContent::fromArray($value),
+        );
     }
 
     public function post(string $slug): PostData
     {
-        $this->stale = false;
-
-        return $this->postRepository->find($slug);
+        return $this->remember(
+            "post:{$slug}",
+            fn () => $this->client->post($slug),
+            fn (PostData $value) => $value->toArray(),
+            fn (array $value) => PostData::fromArray($value),
+        );
     }
 
     public function pages(int $page, int $perPage): PaginatedPages

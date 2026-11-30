@@ -59,7 +59,7 @@ class WordPressContentClient implements ContentClientInterface
         ], fn ($value) => $value !== null));
 
         $body = $this->body($response, '/wp/v2/posts');
-        $items = is_array($body) ? $body : [];
+        $items = $body;
 
         return PaginatedContent::fromWp(
             wpItems: $items,
@@ -87,7 +87,7 @@ class WordPressContentClient implements ContentClientInterface
         ]);
 
         $body = $this->body($response, '/wp/v2/pages');
-        $items = is_array($body) ? $body : [];
+        $items = $body;
 
         return PaginatedPages::fromWp(
             wpItems: $items,
@@ -113,7 +113,7 @@ class WordPressContentClient implements ContentClientInterface
         ]);
 
         $body = $this->body($response, '/wp/v2/categories');
-        $items = is_array($body) ? $body : [];
+        $items = $body;
 
         return array_map(CategoryData::fromWp(...), $items);
     }
@@ -130,7 +130,7 @@ class WordPressContentClient implements ContentClientInterface
 
         $body = $this->body($response, '/wp/v2/categories');
 
-        if (! is_array($body) || ! isset($body[0]['id'])) {
+        if (! isset($body[0]['id'])) {
             return null;
         }
 
@@ -140,9 +140,35 @@ class WordPressContentClient implements ContentClientInterface
     /**
      * Fetch the first item for a slug, or fail as "not found".
      *
+     * Non-Latin slugs are stored percent-encoded by WordPress, while the router
+     * hands the controller the decoded value, so a literal lookup is retried
+     * once with the re-encoded slug before giving up.
+     *
      * @return array<string, mixed>
      */
     private function single(string $route, string $slug, string $label): array
+    {
+        $item = $this->firstOrNull($route, $slug);
+
+        if ($item === null) {
+            $encoded = strtolower(rawurlencode($slug));
+
+            if ($encoded !== $slug) {
+                $item = $this->firstOrNull($route, $encoded);
+            }
+        }
+
+        if ($item === null) {
+            throw ContentNotFoundException::forSlug($slug);
+        }
+
+        return $item;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function firstOrNull(string $route, string $slug): ?array
     {
         $response = $this->get($route, [
             'slug' => $slug,
@@ -152,8 +178,8 @@ class WordPressContentClient implements ContentClientInterface
 
         $body = $this->body($response, $route, $slug);
 
-        if (! is_array($body) || $body === [] || ! isset($body[0])) {
-            throw ContentNotFoundException::forSlug($slug);
+        if (! isset($body[0])) {
+            return null;
         }
 
         return $body[0];
@@ -183,12 +209,17 @@ class WordPressContentClient implements ContentClientInterface
     }
 
     /**
-     * Decode the body, translating a non-2xx response into "unavailable"
-     * (a 404 is only meaningful for a slug lookup, which calls single()).
+     * Decode the body, translating a non-2xx response - or a 2xx response that
+     * is not decodable JSON - into "unavailable" (a 404 is only meaningful for a
+     * slug lookup, which calls single()).
      *
-     * @return array<int|string, mixed>|null
+     * A body we cannot interpret is never treated as "no content": doing so
+     * would silently hide articles, which is exactly the failure mode this
+     * gateway exists to prevent.
+     *
+     * @return array<int|string, mixed>
      */
-    private function body(Response $response, string $route, ?string $slug = null): ?array
+    private function body(Response $response, string $route, ?string $slug = null): array
     {
         if ($response->status() === 404 && $slug !== null) {
             throw ContentNotFoundException::forSlug($slug);
@@ -200,17 +231,20 @@ class WordPressContentClient implements ContentClientInterface
 
         $body = $response->json();
 
-        return is_array($body) ? $body : null;
+        if (! is_array($body)) {
+            throw $this->unavailable($route, $response->status(), $slug);
+        }
+
+        return $body;
     }
 
     private function request(): PendingRequest
     {
         $config = $this->config();
 
-        return $this->http
+        $request = $this->http
             ->createPendingRequest()
             ->acceptJson()
-            ->withBasicAuth((string) ($config['user'] ?? ''), (string) ($config['app_password'] ?? ''))
             ->timeout((int) $config['timeout'])
             ->connectTimeout((int) $config['connect_timeout'])
             ->retry(
@@ -219,6 +253,19 @@ class WordPressContentClient implements ContentClientInterface
                 $this->shouldRetry(...),
                 throw: false,
             );
+
+        // Published content is public, so credentials are optional. Only send
+        // Basic auth when an application password is actually configured - a
+        // bare "Authorization: Basic" header can make WordPress reject an
+        // otherwise anonymous read.
+        $user = (string) ($config['user'] ?? '');
+        $password = (string) ($config['app_password'] ?? '');
+
+        if ($user !== '' && $password !== '') {
+            $request = $request->withBasicAuth($user, $password);
+        }
+
+        return $request;
     }
 
     /**

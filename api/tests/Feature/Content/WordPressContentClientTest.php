@@ -5,6 +5,7 @@ namespace Tests\Feature\Content;
 use App\Domain\Content\Contracts\ContentClientInterface;
 use App\Domain\Content\Exceptions\ContentNotFoundException;
 use App\Domain\Content\Exceptions\ContentUnavailableException;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
@@ -63,6 +64,42 @@ class WordPressContentClientTest extends TestCase
         $this->assertSame('hello-rateguard', $result->items[0]->slug);
     }
 
+    public function test_pages_returns_mapped_items_and_reads_pagination_from_headers(): void
+    {
+        Http::fake([
+            'cms.test/*' => Http::response([[
+                'id' => 7,
+                'slug' => 'getting-started',
+                'title' => ['rendered' => 'Getting started'],
+                'excerpt' => ['rendered' => 'Docs'],
+                'content' => ['rendered' => '<p>Body</p>'],
+                'date_gmt' => '2026-10-01T12:00:00',
+                'modified_gmt' => '2026-10-02T08:30:00',
+            ]], 200, [
+                'X-WP-Total' => '4',
+                'X-WP-TotalPages' => '2',
+            ]),
+        ]);
+
+        $result = $this->client()->pages(1, 10);
+
+        $this->assertCount(1, $result->items);
+        $this->assertSame('getting-started', $result->items[0]->slug);
+        $this->assertSame(4, $result->total);
+        $this->assertSame(2, $result->totalPages);
+    }
+
+    public function test_an_empty_listing_is_a_valid_empty_page(): void
+    {
+        Http::fake(['cms.test/*' => Http::response([], 200)]);
+
+        $result = $this->client()->posts(1, 10);
+
+        $this->assertSame([], $result->items);
+        $this->assertSame(0, $result->total);
+        $this->assertSame(0, $result->totalPages);
+    }
+
     public function test_it_uses_the_configured_base_url_form_and_always_asks_for_published_content(): void
     {
         Http::fake(['cms.test/*' => Http::response([], 200)]);
@@ -78,7 +115,7 @@ class WordPressContentClientTest extends TestCase
         });
     }
 
-    public function test_it_sends_basic_auth_from_configuration(): void
+    public function test_it_sends_basic_auth_when_credentials_are_configured(): void
     {
         Http::fake(['cms.test/*' => Http::response([], 200)]);
 
@@ -87,6 +124,20 @@ class WordPressContentClientTest extends TestCase
         $expected = 'Basic '.base64_encode('apiuser:app pass 1234');
 
         Http::assertSent(fn (Request $request) => $request->hasHeader('Authorization', $expected));
+    }
+
+    public function test_it_sends_no_authorization_header_when_credentials_are_not_configured(): void
+    {
+        // Published content is public: with no application password there must
+        // be no bare "Authorization: Basic" header (WordPress rejects it).
+        config()->set('rateguard.content.user', '');
+        config()->set('rateguard.content.app_password', '');
+
+        Http::fake(['cms.test/*' => Http::response([], 200)]);
+
+        $this->client()->posts(1, 10);
+
+        Http::assertSent(fn (Request $request) => ! $request->hasHeader('Authorization'));
     }
 
     public function test_a_4xx_is_not_retried(): void
@@ -118,6 +169,28 @@ class WordPressContentClientTest extends TestCase
         Http::assertSentCount(2);
     }
 
+    public function test_a_connection_timeout_throws_unavailable(): void
+    {
+        Http::fake(fn () => throw new ConnectionException('cURL error 28: Operation timed out'));
+
+        $this->expectException(ContentUnavailableException::class);
+
+        $this->client()->posts(1, 10);
+    }
+
+    public function test_a_non_json_success_response_is_treated_as_unavailable(): void
+    {
+        // A body we cannot decode is not "no content": silently returning an
+        // empty list would hide every article.
+        Http::fake([
+            'cms.test/*' => Http::response('<html>maintenance</html>', 200, ['Content-Type' => 'text/html']),
+        ]);
+
+        $this->expectException(ContentUnavailableException::class);
+
+        $this->client()->posts(1, 10);
+    }
+
     public function test_an_empty_result_for_a_slug_throws_not_found(): void
     {
         Http::fake(['cms.test/*' => Http::response([], 200)]);
@@ -125,6 +198,29 @@ class WordPressContentClientTest extends TestCase
         $this->expectException(ContentNotFoundException::class);
 
         $this->client()->post('missing-post');
+    }
+
+    public function test_a_non_latin_slug_is_retried_percent_encoded(): void
+    {
+        // WordPress stores a non-Latin slug percent-encoded, while the router
+        // hands the controller the decoded value. The client retries once with
+        // the re-encoded slug before giving up.
+        $encoded = strtolower(rawurlencode('مرحبا'));
+
+        Http::fake(function (Request $request) use ($encoded) {
+            if (str_contains(urldecode($request->url()), 'slug='.$encoded)) {
+                return Http::response([$this->fixture()], 200);
+            }
+
+            return Http::response([], 200);
+        });
+
+        $post = $this->client()->post('مرحبا');
+
+        $this->assertSame('hello-rateguard', $post->slug);
+
+        // One literal lookup (empty) + one percent-encoded retry.
+        Http::assertSentCount(2);
     }
 
     public function test_a_404_for_a_slug_throws_not_found(): void

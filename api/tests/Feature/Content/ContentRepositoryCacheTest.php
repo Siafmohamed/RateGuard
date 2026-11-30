@@ -12,9 +12,8 @@ use Tests\TestCase;
  * long-lived "stale" copy when WordPress is down, and trips a circuit breaker
  * so a sustained outage never turns into a stampede of failing requests.
  *
- * Posts bypass this layer entirely - they are imported into the local `posts`
- * table and served by PostRepository - so these tests exercise it through
- * pages, which still go out to WordPress.
+ * Every read - posts included - goes out to the WordPress REST API, so these
+ * tests exercise the layer through both posts and pages.
  */
 class ContentRepositoryCacheTest extends TestCase
 {
@@ -35,7 +34,7 @@ class ContentRepositoryCacheTest extends TestCase
     }
 
     /**
-     * A WordPress page payload (posts are no longer fetched over HTTP).
+     * A WordPress page payload.
      *
      * @return array<string, mixed>
      */
@@ -47,6 +46,24 @@ class ContentRepositoryCacheTest extends TestCase
             'title' => ['rendered' => 'About Us'],
             'excerpt' => ['rendered' => 'About the team.'],
             'content' => ['rendered' => '<p>Hello</p>'],
+            'date_gmt' => '2026-01-01T00:00:00',
+            'modified_gmt' => '2026-01-01T00:00:00',
+        ];
+    }
+
+    /**
+     * A WordPress post payload - posts flow over HTTP through this layer too.
+     *
+     * @return array<string, mixed>
+     */
+    private function postFixture(): array
+    {
+        return [
+            'id' => 9,
+            'slug' => 'hello-rateguard',
+            'title' => ['rendered' => 'Hello RateGuard'],
+            'excerpt' => ['rendered' => 'A short guide.'],
+            'content' => ['rendered' => '<p>Body</p>'],
             'date_gmt' => '2026-01-01T00:00:00',
             'modified_gmt' => '2026-01-01T00:00:00',
         ];
@@ -78,6 +95,27 @@ class ContentRepositoryCacheTest extends TestCase
 
         $this->assertSame('about-us', $first->items[0]->slug);
         $this->assertSame('about-us', $second->items[0]->slug);
+
+        // The second read never reached WordPress.
+        Http::assertSentCount(1);
+    }
+
+    public function test_posts_are_cached_by_the_repository_too(): void
+    {
+        Http::fake([
+            'cms.test/*' => Http::response([$this->postFixture()], 200, [
+                'X-WP-Total' => '1',
+                'X-WP-TotalPages' => '1',
+            ]),
+        ]);
+
+        $repository = $this->repository();
+
+        $first = $repository->posts(1, 10);
+        $second = $repository->posts(1, 10);
+
+        $this->assertSame('hello-rateguard', $first->items[0]->slug);
+        $this->assertSame('hello-rateguard', $second->items[0]->slug);
 
         // The second read never reached WordPress.
         Http::assertSentCount(1);

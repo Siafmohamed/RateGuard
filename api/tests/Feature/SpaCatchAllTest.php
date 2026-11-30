@@ -2,7 +2,6 @@
 
 namespace Tests\Feature;
 
-use App\Domain\Content\Models\Post;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -42,45 +41,39 @@ class SpaCatchAllTest extends TestCase
     }
 
     /**
-     * A published post as the importer would have stored it (posts are no
-     * longer fetched over HTTP).
+     * Both content lists come from the WordPress REST API: posts feed /blog and
+     * the sitemap, docs (pages) feed the sitemap.
+     *
+     * @return array<string, mixed>
      */
-    private function createPost(): Post
+    private function wpItem(array $overrides = []): array
     {
-        return Post::create([
-            'wp_id' => 1234,
-            'slug' => 'hello-rateguard',
-            'title' => 'Hello RateGuard',
-            'excerpt' => 'Excerpt',
-            'content_html' => '<p>Body</p>',
-            'author' => 'Jane Doe',
-            'featured_image_url' => null,
-            'categories' => [],
-            'seo' => null,
-            'status' => 'publish',
-            'published_at' => '2026-10-01T12:00:00',
-            'modified_at' => '2026-10-02T08:30:00',
-        ]);
-    }
-
-    /**
-     * WordPress *pages* (docs) are still fetched over HTTP.
-     */
-    private function fakeLists(): void
-    {
-        Http::fake(fn (Request $request) => Http::response([[
+        return array_replace([
             'id' => 1234,
             'date_gmt' => '2026-10-01T12:00:00',
             'modified_gmt' => '2026-10-02T08:30:00',
-            'slug' => 'getting-started',
+            'slug' => 'hello-rateguard',
             'status' => 'publish',
-            'title' => ['rendered' => 'Getting started'],
+            'title' => ['rendered' => 'Hello RateGuard'],
             'content' => ['rendered' => '<p>Body</p>'],
             'excerpt' => ['rendered' => '<p>Excerpt</p>'],
-        ]], 200, [
-            'X-WP-Total' => '1',
-            'X-WP-TotalPages' => '1',
-        ]));
+        ], $overrides);
+    }
+
+    private function fakeLists(): void
+    {
+        $post = $this->wpItem();
+        $page = $this->wpItem(['slug' => 'getting-started', 'title' => ['rendered' => 'Getting started']]);
+
+        Http::fake(function (Request $request) use ($post, $page) {
+            $url = urldecode($request->url());
+            $items = str_contains($url, '/wp/v2/pages') ? [$page] : [$post];
+
+            return Http::response($items, 200, [
+                'X-WP-Total' => '1',
+                'X-WP-TotalPages' => '1',
+            ]);
+        });
     }
 
     /**
@@ -123,8 +116,6 @@ class SpaCatchAllTest extends TestCase
 
     public function test_the_blog_route_still_serves_the_indexable_seo_shell(): void
     {
-        $this->createPost();
-
         $body = (string) $this->get('/blog')->assertOk()->getContent();
 
         $this->assertStringContainsString('<meta name="robots" content="index,follow">', $body);
@@ -134,8 +125,6 @@ class SpaCatchAllTest extends TestCase
 
     public function test_sitemap_and_robots_are_not_swallowed(): void
     {
-        $this->createPost();
-
         $robots = $this->get('/robots.txt')->assertOk();
 
         $this->assertStringContainsString(

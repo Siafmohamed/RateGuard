@@ -2,15 +2,15 @@
 
 namespace Tests\Feature\Seo;
 
-use App\Domain\Content\Models\Post;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 /**
- * /sitemap.xml and /robots.txt, built from the imported posts and the cached
- * WordPress page list.
+ * /sitemap.xml and /robots.txt, built entirely from the WordPress REST API
+ * through the cached content gateway: posts come from the posts endpoint, docs
+ * from the pages endpoint. No local posts table is involved.
  */
 class SitemapRobotsTest extends TestCase
 {
@@ -34,33 +34,12 @@ class SitemapRobotsTest extends TestCase
     }
 
     /**
-     * A published post as the importer would have stored it.
-     */
-    private function createPost(): Post
-    {
-        return Post::create([
-            'wp_id' => 1234,
-            'slug' => 'hello-rateguard',
-            'title' => 'Hello RateGuard',
-            'excerpt' => 'Excerpt',
-            'content_html' => '<p>Body</p>',
-            'author' => 'Jane Doe',
-            'featured_image_url' => null,
-            'categories' => [],
-            'seo' => null,
-            'status' => 'publish',
-            'published_at' => '2026-10-01T12:00:00',
-            'modified_at' => '2026-10-02T08:30:00',
-        ]);
-    }
-
-    /**
      * @param  array<string, mixed>  $overrides
      * @return array<string, mixed>
      */
     private function wpItem(array $overrides = []): array
     {
-        return array_replace_recursive([
+        return array_replace([
             'id' => 1234,
             'date_gmt' => '2026-10-01T12:00:00',
             'modified_gmt' => '2026-10-02T08:30:00',
@@ -73,22 +52,28 @@ class SitemapRobotsTest extends TestCase
     }
 
     /**
-     * WordPress *pages* are still fetched over HTTP; posts come from the local
-     * table.
+     * Route the posts and pages endpoints to their respective payloads: the
+     * sitemap crawls both, so both must answer over HTTP.
      */
-    private function fakePages(): void
+    private function fakeWordPress(): void
     {
-        Http::fake(fn (Request $request) => Http::response(
-            [$this->wpItem(['slug' => 'getting-started', 'title' => ['rendered' => 'Getting started']])],
-            200,
-            ['X-WP-Total' => '1', 'X-WP-TotalPages' => '1'],
-        ));
+        $post = $this->wpItem();
+        $page = $this->wpItem(['slug' => 'getting-started', 'title' => ['rendered' => 'Getting started']]);
+
+        Http::fake(function (Request $request) use ($post, $page) {
+            $url = urldecode($request->url());
+            $items = str_contains($url, '/wp/v2/pages') ? [$page] : [$post];
+
+            return Http::response($items, 200, [
+                'X-WP-Total' => '1',
+                'X-WP-TotalPages' => '1',
+            ]);
+        });
     }
 
     public function test_the_sitemap_lists_posts_and_docs_as_valid_xml(): void
     {
-        $this->createPost();
-        $this->fakePages();
+        $this->fakeWordPress();
 
         $response = $this->get('/sitemap.xml')->assertOk();
 
@@ -105,15 +90,14 @@ class SitemapRobotsTest extends TestCase
 
     public function test_the_sitemap_is_cached_for_an_hour(): void
     {
-        $this->createPost();
-        $this->fakePages();
+        $this->fakeWordPress();
 
         $this->get('/sitemap.xml')->assertOk();
         $this->get('/sitemap.xml')->assertOk();
 
-        // Posts come from the local table; only the one page list is fetched,
-        // on the first request only.
-        Http::assertSentCount(1);
+        // The whole document is cached for an hour, so only the first request
+        // crawls WordPress: one posts list + one pages list.
+        Http::assertSentCount(2);
     }
 
     public function test_the_sitemap_returns_503_when_wordpress_is_down(): void
