@@ -10,6 +10,10 @@ use Illuminate\Database\Seeder;
 /**
  * Idempotently creates the global carriers and one standard rate card per
  * carrier. The contracts are shared reference data, not tenant-owned rows.
+ *
+ * The tariffs below are DEMONSTRATION data for RateGuard testing. They are not
+ * official UPS, FedEx or DHL tariffs and are deliberately distinct per carrier
+ * so the audit engine has to select the right contract for each one.
  */
 class ContractsSeeder extends Seeder
 {
@@ -24,6 +28,47 @@ class ContractsSeeder extends Seeder
         'DHL' => 'DHL Express',
     ];
 
+    /**
+     * Base (transportation) rates per carrier: weight bands in kilograms mapped
+     * to integer cents. Every band is priced GROUND / US.
+     *
+     * @var array<string, list<array{min: string, max: string, cents: int}>>
+     */
+    private const BASE_RATES = [
+        'UPS' => [
+            ['min' => '0.00', 'max' => '1.00', 'cents' => 1000],
+            ['min' => '1.01', 'max' => '5.00', 'cents' => 1600],
+            ['min' => '5.01', 'max' => '10.00', 'cents' => 2350],
+            ['min' => '10.01', 'max' => '25.00', 'cents' => 3800],
+        ],
+        'FEDEX' => [
+            ['min' => '0.00', 'max' => '1.00', 'cents' => 1100],
+            ['min' => '1.01', 'max' => '5.00', 'cents' => 1750],
+            ['min' => '5.01', 'max' => '10.00', 'cents' => 2600],
+            ['min' => '10.01', 'max' => '25.00', 'cents' => 4200],
+        ],
+        'DHL' => [
+            ['min' => '0.00', 'max' => '1.00', 'cents' => 1250],
+            ['min' => '1.01', 'max' => '5.00', 'cents' => 1900],
+            ['min' => '5.01', 'max' => '10.00', 'cents' => 2900],
+            ['min' => '10.01', 'max' => '25.00', 'cents' => 4700],
+        ],
+    ];
+
+    /**
+     * The accessorials each carrier's contract allows, mapped to the cap (in
+     * cents) a line may be billed up to. A charge type absent from a carrier's
+     * list is not allowed by that contract at all - "demand", for example, is
+     * allowed by FedEx and DHL but not by UPS.
+     *
+     * @var array<string, array<string, int>>
+     */
+    private const SURCHARGE_CAPS = [
+        'UPS' => ['fuel' => 1400, 'residential' => 550],
+        'FEDEX' => ['fuel' => 1600, 'residential' => 600, 'demand' => 2000],
+        'DHL' => ['fuel' => 1800, 'residential' => 700, 'demand' => 2500],
+    ];
+
     public function run(): void
     {
         $carriers = $this->carriers();
@@ -32,18 +77,10 @@ class ContractsSeeder extends Seeder
             return;
         }
 
-        // Weight bands (kilograms -> integer cents).
-        $bands = [
-            ['min' => 0.00, 'max' => 1.00, 'cents' => 950],
-            ['min' => 1.01, 'max' => 5.00, 'cents' => 1450],
-            ['min' => 5.01, 'max' => 10.00, 'cents' => 2150],
-            ['min' => 10.01, 'max' => 25.00, 'cents' => 3400],
-        ];
-
-        // Allowed accessorials with their contracted cap.
-        $surcharges = ['fuel' => 1200, 'residential' => 495];
-
         foreach ($carriers as $carrier) {
+            $bands = self::BASE_RATES[$carrier->code] ?? [];
+            $surcharges = self::SURCHARGE_CAPS[$carrier->code] ?? [];
+
             $contract = Contract::updateOrCreate(
                 ['carrier_id' => $carrier->id],
                 [

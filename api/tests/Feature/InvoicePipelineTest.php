@@ -17,6 +17,7 @@ use App\Models\Carrier;
 use App\Models\Organization;
 use App\Models\User;
 use App\Support\Tenancy\CurrentOrganization;
+use Database\Seeders\ContractsSeeder;
 use Database\Seeders\DemoDataSeeder;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
@@ -715,6 +716,9 @@ class InvoicePipelineTest extends TestCase
 
     public function test_the_seeded_acme_invoice_produces_the_planted_errors_and_the_expected_total(): void
     {
+        // The demo data now resolves the shared contracts instead of creating
+        // its own: without them the seeder has nothing to link the invoice to.
+        $this->seed(ContractsSeeder::class);
         $this->seed(DemoDataSeeder::class);
 
         $invoice = Invoice::withoutTenancy()

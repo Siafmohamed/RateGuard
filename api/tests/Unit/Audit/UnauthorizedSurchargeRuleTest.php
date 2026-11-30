@@ -20,9 +20,14 @@ class UnauthorizedSurchargeRuleTest extends TestCase
     }
 
     /**
-     * A contract that only carries a rate line for the given charge types.
+     * A contract that carries a rate line for each allowed charge type. The
+     * values in $caps are what a line may be billed up to (integer cents); a
+     * charge type allowed without a cap has no number to compare against.
+     *
+     * @param  list<string>  $allowedChargeTypes
+     * @param  array<string, int>  $caps
      */
-    private function contract(array $allowedChargeTypes): ContractData
+    private function contract(array $allowedChargeTypes, array $caps = []): ContractData
     {
         return new ContractData(
             id: 1,
@@ -30,6 +35,7 @@ class UnauthorizedSurchargeRuleTest extends TestCase
             dimDivisor: 5000,
             rates: [],
             allowedChargeTypes: $allowedChargeTypes,
+            surchargeCaps: $caps,
         );
     }
 
@@ -54,14 +60,77 @@ class UnauthorizedSurchargeRuleTest extends TestCase
         );
     }
 
-    public function test_a_surcharge_the_contract_allows_is_not_flagged(): void
+    public function test_a_surcharge_the_contract_allows_within_its_cap_is_not_flagged(): void
     {
         $findings = $this->rule->evaluate($this->context(
             [$this->line(1, 'fuel', 186)],
-            $this->contract(['fuel', 'residential']),
+            $this->contract(['fuel', 'residential'], ['fuel' => 1400, 'residential' => 550]),
         ));
 
         $this->assertSame([], $findings);
+    }
+
+    public function test_a_surcharge_billed_exactly_at_its_cap_is_not_flagged(): void
+    {
+        $findings = $this->rule->evaluate($this->context(
+            [$this->line(4, 'fuel', 1400)],
+            $this->contract(['fuel'], ['fuel' => 1400]),
+        ));
+
+        $this->assertSame([], $findings);
+    }
+
+    public function test_a_surcharge_billed_above_its_cap_recovers_only_the_excess(): void
+    {
+        $findings = $this->rule->evaluate($this->context(
+            [$this->line(4, 'fuel', 1750)],
+            $this->contract(['fuel'], ['fuel' => 1400]),
+        ));
+
+        $this->assertCount(1, $findings);
+
+        $finding = $findings[0];
+
+        $this->assertSame('unauthorized_surcharge', $finding->rule);
+        $this->assertSame(4, $finding->invoiceLineId);
+        // Not the whole line: only what was billed above the contracted cap.
+        $this->assertSame(1400, $finding->expectedCents);
+        $this->assertSame(1750, $finding->billedCents);
+        $this->assertSame(350, $finding->recoverableCents);
+        $this->assertSame(1400, $finding->details['cap_cents']);
+        $this->assertSame('surcharge billed above the contract cap', $finding->details['reason']);
+    }
+
+    public function test_an_allowed_surcharge_without_a_recorded_cap_is_not_flagged(): void
+    {
+        // The contract allows the charge but the card records no cap, so there
+        // is no number to compare the billed amount against.
+        $findings = $this->rule->evaluate($this->context(
+            [$this->line(4, 'fuel', 9999)],
+            $this->contract(['fuel']),
+        ));
+
+        $this->assertSame([], $findings);
+    }
+
+    public function test_an_over_cap_surcharge_and_a_disallowed_one_are_flagged_independently(): void
+    {
+        $findings = $this->rule->evaluate($this->context(
+            [
+                // Allowed, but 100 over its 1400 cap.
+                $this->line(1, 'fuel', 1500),
+                // Not allowed at all, so the whole amount is recoverable.
+                $this->line(2, 'demand', 1250),
+            ],
+            $this->contract(['fuel'], ['fuel' => 1400]),
+        ));
+
+        $this->assertCount(2, $findings);
+        // 100 excess + 1250 disallowed, with no line counted twice.
+        $this->assertSame(1350, array_sum(array_map(
+            fn ($finding) => $finding->recoverableCents,
+            $findings,
+        )));
     }
 
     public function test_a_surcharge_the_contract_does_not_allow_is_fully_recoverable(): void
