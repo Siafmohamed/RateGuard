@@ -3,7 +3,6 @@
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use RuntimeException;
 
 return new class extends Migration
 {
@@ -76,7 +75,7 @@ return new class extends Migration
 
     public function down(): void
     {
-        throw new RuntimeException(
+        throw new \RuntimeException(
             'Contract consolidation deletes duplicate rate cards and cannot be reversed from SQL alone. Restore the pre-migration database backup.',
         );
     }
