@@ -339,7 +339,7 @@ class InvoicePipelineTest extends TestCase
         $this->carrier('UPS');
         [$user, $organization] = $this->organizationWithUser(Role::Admin);
 
-        // A contract for this organization + carrier that only allows fuel.
+        // A global contract for this carrier that only allows fuel.
         app(CurrentOrganization::class)->set($organization);
 
         $contract = Contract::create([
@@ -349,6 +349,7 @@ class InvoicePipelineTest extends TestCase
             'effective_to' => null,
             'dim_divisor' => 5000,
         ]);
+        $this->assertNull($contract->organization_id);
 
         ContractRate::create([
             'contract_id' => $contract->id,

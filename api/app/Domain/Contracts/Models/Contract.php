@@ -3,17 +3,13 @@
 namespace App\Domain\Contracts\Models;
 
 use App\Models\Carrier;
-use App\Support\Tenancy\BelongsToOrganization;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Contract extends Model
 {
-    use BelongsToOrganization;
-
     protected $fillable = [
-        'organization_id',
         'carrier_id',
         'name',
         'effective_from',
@@ -44,10 +40,8 @@ class Contract extends Model
     }
 
     /**
-     * The contract that governs an invoice: the organization's contract for the
-     * carrier whose effective window covers the invoice date, falling back to
-     * the most recent one for that carrier. The query is tenancy-scoped, so —
-     * with an organization in context — it can only return this tenant's rows.
+     * The global contract for the carrier whose effective window covers the
+     * invoice date, falling back to the most recent one for that carrier.
      */
     public static function matchingFor(int $carrierId, string $invoiceDate): ?self
     {
@@ -58,10 +52,14 @@ class Contract extends Model
                 ->whereNull('effective_to')
                 ->orWhere('effective_to', '>=', $invoiceDate))
             ->orderByDesc('effective_from')
+            ->orderByRaw("CASE WHEN name LIKE '%Default' THEN 0 WHEN name LIKE '%Opsera%' THEN 1 ELSE 2 END")
+            ->orderBy('id')
             ->first()
             ?? static::query()
                 ->where('carrier_id', $carrierId)
                 ->orderByDesc('effective_from')
+                ->orderByRaw("CASE WHEN name LIKE '%Default' THEN 0 WHEN name LIKE '%Opsera%' THEN 1 ELSE 2 END")
+                ->orderBy('id')
                 ->first();
     }
 }

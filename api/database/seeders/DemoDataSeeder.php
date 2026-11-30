@@ -3,7 +3,6 @@
 namespace Database\Seeders;
 
 use App\Domain\Contracts\Models\Contract;
-use App\Domain\Contracts\Models\ContractRate;
 use App\Domain\Invoices\Models\Invoice;
 use App\Domain\Shipments\Models\Shipment;
 use App\Enums\Role;
@@ -27,17 +26,22 @@ class DemoDataSeeder extends Seeder
         $acme = $this->organization('Acme Shipping', 'acme-shipping', 'saif@example.com', 'Saif (Acme Owner)');
         $globex = $this->organization('Globex Freight', 'globex-freight', 'other@example.com', 'Other (Globex Owner)');
 
+        $upsContract = Contract::matchingFor((int) $ups->id, '2026-02-28')
+            ?? throw new \RuntimeException('The shared UPS default contract has not been seeded.');
+        $fedexContract = Contract::matchingFor((int) $fedex->id, '2026-03-31')
+            ?? throw new \RuntimeException('The shared FedEx default contract has not been seeded.');
+
         $current = app(CurrentOrganization::class);
 
         // Seeders run outside a request, so the organization in context has to
         // be set explicitly. The tenancy trait then scopes every query and
         // fills organization_id on every insert.
         $current->set($acme);
-        $this->seedAcme($ups);
+        $this->seedAcme($ups, $upsContract);
         $current->forget();
 
         $current->set($globex);
-        $this->seedGlobex($fedex);
+        $this->seedGlobex($fedex, $fedexContract);
         $current->forget();
     }
 
@@ -61,7 +65,7 @@ class DemoDataSeeder extends Seeder
     }
 
     /**
-     * Acme Shipping: one UPS contract, 20 shipments and one invoice with 50 lines.
+     * Acme Shipping: 20 UPS shipments and one invoice with 50 lines.
      *
      * ---------------------------------------------------------------------
      * PLANTED ERRORS — Phase 3 audit rules are expected to catch exactly these:
@@ -79,57 +83,8 @@ class DemoDataSeeder extends Seeder
      * Expected recoverable total = 2700 + 681 + 2500 = 5881 cents ($58.81).
      * ---------------------------------------------------------------------
      */
-    private function seedAcme(Carrier $ups): void
+    private function seedAcme(Carrier $ups, Contract $contract): void
     {
-        $contract = Contract::updateOrCreate(
-            ['carrier_id' => $ups->id, 'name' => 'Acme / UPS Ground 2026'],
-            ['effective_from' => '2026-01-01', 'effective_to' => null, 'dim_divisor' => 5000],
-        );
-
-        // Weight bands (kilograms -> integer cents).
-        $bands = [
-            ['min' => 0.00, 'max' => 1.00, 'cents' => 950],
-            ['min' => 1.01, 'max' => 5.00, 'cents' => 1450],
-            ['min' => 5.01, 'max' => 10.00, 'cents' => 2150],
-            ['min' => 10.01, 'max' => 25.00, 'cents' => 3400],
-        ];
-
-        foreach ($bands as $band) {
-            ContractRate::updateOrCreate(
-                [
-                    'contract_id' => $contract->id,
-                    'service_level' => 'GROUND',
-                    'zone' => 'US',
-                    'min_weight_kg' => $band['min'],
-                ],
-                [
-                    'charge_type' => null,
-                    'max_weight_kg' => $band['max'],
-                    'rate_cents' => $band['cents'],
-                ],
-            );
-        }
-
-        // The contract allows fuel and residential only. "demand" is missing
-        // on purpose: that is what planted error (c) bills for.
-        $allowedSurcharges = ['fuel' => 1200, 'residential' => 495];
-
-        foreach ($allowedSurcharges as $chargeType => $cents) {
-            ContractRate::updateOrCreate(
-                [
-                    'contract_id' => $contract->id,
-                    'service_level' => 'GROUND',
-                    'charge_type' => $chargeType,
-                ],
-                [
-                    'zone' => null,
-                    'min_weight_kg' => 0,
-                    'max_weight_kg' => 0,
-                    'rate_cents' => $cents,
-                ],
-            );
-        }
-
         $shipments = [];
 
         for ($i = 1; $i <= 20; $i++) {
@@ -252,7 +207,7 @@ class DemoDataSeeder extends Seeder
     /**
      * Globex Freight: a much smaller invoice, used to prove tenant isolation.
      */
-    private function seedGlobex(Carrier $fedex): void
+    private function seedGlobex(Carrier $fedex, Contract $contract): void
     {
         $shipments = [];
 
@@ -261,7 +216,7 @@ class DemoDataSeeder extends Seeder
                 ['tracking_number' => sprintf('GFX%08d', $i)],
                 [
                     'carrier_id' => $fedex->id,
-                    'contract_id' => null,
+                    'contract_id' => $contract->id,
                     'service_level' => 'PRIORITY',
                     'ship_date' => sprintf('2026-03-%02d', $i),
                     'origin_zip' => '75001',
@@ -277,7 +232,7 @@ class DemoDataSeeder extends Seeder
         $invoice = Invoice::updateOrCreate(
             ['carrier_id' => $fedex->id, 'invoice_number' => 'GLOBEX-FDX-2026-0001'],
             [
-                'contract_id' => null,
+                'contract_id' => $contract->id,
                 'invoice_date' => '2026-03-31',
                 'currency' => 'USD',
                 'status' => 'imported',

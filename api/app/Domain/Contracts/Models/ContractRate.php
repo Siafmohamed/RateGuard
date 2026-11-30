@@ -2,7 +2,6 @@
 
 namespace App\Domain\Contracts\Models;
 
-use App\Support\Tenancy\BelongsToOrganization;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -12,10 +11,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class ContractRate extends Model
 {
-    use BelongsToOrganization;
-
     protected $fillable = [
-        'organization_id',
         'contract_id',
         'service_level',
         'zone',

@@ -12,12 +12,10 @@ use App\Domain\Billing\Models\Subscription;
 use App\Domain\Claims\Models\Claim;
 use App\Domain\Content\Clients\WordPressContentClient;
 use App\Domain\Content\Contracts\ContentClientInterface;
-use App\Domain\Contracts\Models\Contract;
 use App\Domain\Invoices\Models\Invoice;
 use App\Domain\Shipments\Models\Shipment;
 use App\Policies\AuditFindingPolicy;
 use App\Policies\ClaimPolicy;
-use App\Policies\ContractPolicy;
 use App\Policies\InvoicePolicy;
 use App\Policies\ShipmentPolicy;
 use App\Policies\SubscriptionPolicy;
@@ -64,7 +62,6 @@ class AppServiceProvider extends ServiceProvider
         // Models live under app/Domain/**/Models, so Laravel's convention-based
         // policy discovery (app/Models -> app/Policies) does not find them.
         // They are therefore registered explicitly.
-        Gate::policy(Contract::class, ContractPolicy::class);
         Gate::policy(Shipment::class, ShipmentPolicy::class);
         Gate::policy(Invoice::class, InvoicePolicy::class);
         Gate::policy(AuditFinding::class, AuditFindingPolicy::class);

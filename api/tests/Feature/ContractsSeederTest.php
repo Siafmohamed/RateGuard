@@ -5,29 +5,20 @@ namespace Tests\Feature;
 use App\Domain\Contracts\Models\Contract;
 use App\Domain\Contracts\Models\ContractRate;
 use App\Models\Carrier;
-use App\Models\Organization;
 use Database\Seeders\ContractsSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
 /**
- * ContractsSeeder is what provisions a fresh production database (Railway /
- * Render) with the carriers and a contract per carrier, so an uploaded invoice
- * has a rate card to be audited against.
+ * ContractsSeeder provisions the global carrier reference data and standard
+ * contract rate cards shared by every organization.
  */
 class ContractsSeederTest extends TestCase
 {
     use RefreshDatabase;
 
-    private function organization(string $name = 'Railway Co'): Organization
-    {
-        return Organization::create(['name' => $name, 'slug' => strtolower(str_replace(' ', '-', $name))]);
-    }
-
     public function test_it_creates_the_carriers_and_a_contract_with_a_rate_card_per_carrier(): void
     {
-        $organization = $this->organization();
-
         // A production database that was never seeded has no carriers at all.
         $this->assertSame(0, Carrier::count());
 
@@ -39,70 +30,51 @@ class ContractsSeederTest extends TestCase
             Carrier::orderBy('code')->pluck('code')->all(),
         );
 
-        // One contract per carrier, owned by the organization.
-        $this->assertSame(3, Contract::withoutTenancy()->where('organization_id', $organization->id)->count());
+        // One global contract per carrier.
+        $this->assertSame(3, Contract::count());
 
-        $contract = Contract::withoutTenancy()
-            ->where('organization_id', $organization->id)
+        $contract = Contract::query()
             ->where('carrier_id', Carrier::where('code', 'UPS')->value('id'))
             ->firstOrFail();
+        $this->assertNull($contract->organization_id);
 
         // 4 weight bands + 2 allowed surcharges (fuel, residential).
-        $this->assertSame(
-            6,
-            ContractRate::withoutTenancy()->where('contract_id', $contract->id)->count(),
-        );
+        $this->assertSame(6, ContractRate::where('contract_id', $contract->id)->count());
 
-        $this->assertSame(1, ContractRate::withoutTenancy()
+        $this->assertSame(1, ContractRate::query()
             ->where('contract_id', $contract->id)
             ->where('charge_type', null)
             ->where('min_weight_kg', 1.01)
             ->where('rate_cents', 1450)
             ->count());
+        $this->assertSame(6, ContractRate::where('contract_id', $contract->id)
+            ->whereNull('organization_id')
+            ->count());
     }
 
     public function test_running_it_twice_does_not_duplicate_anything(): void
     {
-        $organization = $this->organization();
-
         $this->seed(ContractsSeeder::class);
         $this->seed(ContractsSeeder::class);
 
         $this->assertSame(3, Carrier::count());
-        $this->assertSame(3, Contract::withoutTenancy()->where('organization_id', $organization->id)->count());
+        $this->assertSame(3, Contract::count());
 
-        $contract = Contract::withoutTenancy()
-            ->where('organization_id', $organization->id)
-            ->firstOrFail();
-
-        $this->assertSame(6, ContractRate::withoutTenancy()->where('contract_id', $contract->id)->count());
+        $this->assertSame(18, ContractRate::count());
     }
 
-    public function test_it_provisions_every_organization(): void
+    public function test_a_new_organization_resolves_the_shared_contract(): void
     {
-        $first = $this->organization('Acme Shipping');
-        $second = $this->organization('Globex Freight');
-
-        $this->seed(ContractsSeeder::class);
-
-        foreach ([$first, $second] as $organization) {
-            $this->assertSame(
-                3,
-                Contract::withoutTenancy()->where('organization_id', $organization->id)->count(),
-                $organization->name,
-            );
-        }
-    }
-
-    public function test_the_provisioned_contract_matches_an_invoice_for_its_carrier(): void
-    {
-        $organization = $this->organization();
-
+        $organization = \App\Models\Organization::create([
+            'name' => 'New Customer',
+            'slug' => 'new-customer',
+        ]);
         $this->seed(ContractsSeeder::class);
 
         $carrierId = (int) Carrier::where('code', 'FEDEX')->value('id');
 
-        // Resolution runs with the organization in context, like the audit job.
+        // The fresh organization owns no contract; lookup remains global while
+        // a tenant context is active.
         app(\App\Support\Tenancy\CurrentOrganization::class)->set($organization);
 
         try {
@@ -113,5 +85,31 @@ class ContractsSeederTest extends TestCase
 
         $this->assertNotNull($contract);
         $this->assertSame($carrierId, (int) $contract->carrier_id);
+        $this->assertNull($contract->organization_id);
+    }
+
+    public function test_matching_for_prefers_the_default_card_when_dates_tie(): void
+    {
+        $carrier = Carrier::create(['code' => 'UPS', 'name' => 'United Parcel Service']);
+        $opsera = Contract::create([
+            'carrier_id' => $carrier->id,
+            'name' => 'Opsera / UPS 2026',
+            'effective_from' => '2026-01-01',
+            'effective_to' => null,
+            'dim_divisor' => 5000,
+        ]);
+        $default = Contract::create([
+            'carrier_id' => $carrier->id,
+            'name' => 'United Parcel Service Default',
+            'effective_from' => '2026-01-01',
+            'effective_to' => null,
+            'dim_divisor' => 5000,
+        ]);
+
+        $this->assertSame(
+            $default->id,
+            Contract::matchingFor((int) $carrier->id, '2026-11-27')?->id,
+        );
+        $this->assertNotSame($opsera->id, $default->id);
     }
 }
